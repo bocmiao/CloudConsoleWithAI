@@ -241,7 +241,7 @@ func (s *Server) handleMessage(ctx context.Context, payload []byte) (rpcResponse
 			ProtocolVersion: pv,
 			Capabilities:    map[string]any{"tools": map[string]any{}},
 			ServerInfo:      serverInfo{Name: "miaopanel", Version: s.version},
-			Instructions:    "Miao Panel 只读诊断 MCP 服务：仅提供服务器、网站、SSL 证书、监控告警与 Baize 流量的只读状态查询，不执行任何写入或远程变更命令。",
+			Instructions:    "Miao Panel 只读诊断 MCP 服务：仅提供服务器、网站、SSL 证书、监控告警、Baize 流量、Cloudflare 边缘状态与跨云安全巡检的只读查询，不执行任何写入或远程变更命令。",
 		}
 		return okResp(id, res), true
 
@@ -293,8 +293,12 @@ func readOnlyNote(title string) toolAnnotations {
 	}
 }
 
-func schemaObj(props map[string]any) map[string]any {
-	return map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+func schemaObj(props map[string]any, required ...string) map[string]any {
+	m := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+	if len(required) > 0 {
+		m["required"] = required
+	}
+	return m
 }
 
 func schemaProp(typ, desc string) map[string]any {
@@ -351,6 +355,42 @@ func toolCatalog() []toolDef {
 				"days": schemaProp("integer", "查询时间范围（天数）：仅支持 1、7 或 30，默认 7"),
 			}),
 			Annotations: readOnlyNote("Baize 流量分析摘要"),
+		},
+		{
+			Name:        "list_cloudflare_zones",
+			Description: "列出已连接 Cloudflare 账号下的站点（Zone）、接入状态、NS、套餐、SSL/TLS 加密模式（off/flexible/full/strict）、始终使用 HTTPS、最低 TLS 版本与橙云代理记录统计（只读，不暴露任何 API Token）。",
+			InputSchema: schemaObj(map[string]any{
+				"domain": schemaProp("string", "可选域名筛选，例如 example.com"),
+			}),
+			Annotations: readOnlyNote("Cloudflare 站点与 SSL 态势"),
+		},
+		{
+			Name:        "inspect_cloudflare_dns",
+			Description: "查询指定 Cloudflare 站点的 DNS 解析记录、橙云代理（proxied）与灰云直连状态、TTL 以及关联的 Miao Panel 源站服务器（只读）。",
+			InputSchema: schemaObj(map[string]any{
+				"domain":         schemaProp("string", "要查询的站点域名或子域名，例如 example.com"),
+				"subdomain":      schemaProp("string", "可选主机记录筛选，例如 blog 或 @"),
+				"only_unproxied": schemaProp("boolean", "为 true 时仅返回未开启橙云代理（灰云直连）的记录"),
+			}, "domain"),
+			Annotations: readOnlyNote("Cloudflare DNS 解析检查"),
+		},
+		{
+			Name:        "list_cloudflare_waf_rules",
+			Description: "列出 Cloudflare 站点上的 WAF IP 访问控制规则（封禁、托管挑战、JS 挑战、白名单），标出由 Miao Panel 管理的封禁规则（只读）。",
+			InputSchema: schemaObj(map[string]any{
+				"domain": schemaProp("string", "可选站点域名；省略时查询全部 Cloudflare 站点"),
+				"mode":   schemaProp("string", "可选规则动作筛选：block、managed_challenge、js_challenge、challenge、whitelist"),
+			}),
+			Annotations: readOnlyNote("Cloudflare WAF 访问规则"),
+		},
+		{
+			Name:        "audit_cross_cloud_posture",
+			Description: "执行跨云 SSL / DNS / WAF / Real-IP 联合诊断（只读）：关联 Cloudflare、腾讯云 EdgeOne/DNSPod/云防火墙、阿里云 DNS/安全组与 1Panel/宝塔/Linux 源站配置，自动识别 Flexible 重定向死循环、伪 HTTPS 明文回源、Strict 源站证书失效（525/526）、灰云源站 IP 泄露、Nginx 真实 IP 缺失或可伪造、回源端口被云防火墙拦截（522）等隐患及修复建议。",
+			InputSchema: schemaObj(map[string]any{
+				"domain":        schemaProp("string", "可选域名筛选；省略时检查全部已接入站点"),
+				"only_problems": schemaProp("boolean", "为 true 时仅返回 warn 和 crit 级别问题"),
+			}),
+			Annotations: readOnlyNote("跨云 SSL/DNS/WAF 联合巡检"),
 		},
 	}
 }
@@ -461,6 +501,65 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 			return callToolResult{}, err
 		}
 		res, err := s.queryBaizeSummary(ctx, args.Days)
+		if err != nil {
+			return toolErrResult(err.Error()), nil
+		}
+		return jsonTextResult(res), nil
+
+	case "list_cloudflare_zones":
+		var args struct {
+			Domain string `json:"domain"`
+		}
+		if err := decodeArgs(rawArgs, &args); err != nil {
+			return callToolResult{}, err
+		}
+		res, err := s.listCloudflareZones(ctx, args.Domain)
+		if err != nil {
+			return toolErrResult(err.Error()), nil
+		}
+		return jsonTextResult(res), nil
+
+	case "inspect_cloudflare_dns":
+		var args struct {
+			Domain        string `json:"domain"`
+			Subdomain     string `json:"subdomain"`
+			OnlyUnproxied bool   `json:"only_unproxied"`
+		}
+		if err := decodeArgs(rawArgs, &args); err != nil {
+			return callToolResult{}, err
+		}
+		if strings.TrimSpace(args.Domain) == "" {
+			return callToolResult{}, &rpcError{Code: errInvalidParams, Message: "Missing required argument: domain"}
+		}
+		res, err := s.inspectCloudflareDNS(ctx, args.Domain, args.Subdomain, args.OnlyUnproxied)
+		if err != nil {
+			return toolErrResult(err.Error()), nil
+		}
+		return jsonTextResult(res), nil
+
+	case "list_cloudflare_waf_rules":
+		var args struct {
+			Domain string `json:"domain"`
+			Mode   string `json:"mode"`
+		}
+		if err := decodeArgs(rawArgs, &args); err != nil {
+			return callToolResult{}, err
+		}
+		res, err := s.listCloudflareWAFRules(ctx, args.Domain, args.Mode)
+		if err != nil {
+			return toolErrResult(err.Error()), nil
+		}
+		return jsonTextResult(res), nil
+
+	case "audit_cross_cloud_posture":
+		var args struct {
+			Domain       string `json:"domain"`
+			OnlyProblems bool   `json:"only_problems"`
+		}
+		if err := decodeArgs(rawArgs, &args); err != nil {
+			return callToolResult{}, err
+		}
+		res, err := s.auditCrossCloudPosture(ctx, args.Domain, args.OnlyProblems)
 		if err != nil {
 			return toolErrResult(err.Error()), nil
 		}
@@ -837,4 +936,101 @@ func (s *Server) queryBaizeSummary(ctx context.Context, days int) (map[string]an
 		"days":       days,
 		"report":     report,
 	}, nil
+}
+
+func (s *Server) listCloudflareZones(ctx context.Context, domain string) (map[string]any, error) {
+	if !s.app.Cloudflare().Configured {
+		return map[string]any{
+			"configured": false,
+			"count":      0,
+			"zones":      []app.CloudflareZoneView{},
+			"message":    "尚未配置 Cloudflare API Token：可在 Miao Panel「设置 → Cloudflare」填写 API Token。",
+		}, nil
+	}
+	tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	zones, err := s.app.CloudflareZones(tctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	if zones == nil {
+		zones = []app.CloudflareZoneView{}
+	}
+	return map[string]any{
+		"configured": true,
+		"count":      len(zones),
+		"zones":      zones,
+	}, nil
+}
+
+func (s *Server) inspectCloudflareDNS(ctx context.Context, domain, subdomain string, onlyUnproxied bool) (map[string]any, error) {
+	if !s.app.Cloudflare().Configured {
+		return map[string]any{
+			"configured": false,
+			"domain":     domain,
+			"count":      0,
+			"records":    []app.CloudflareDNSItem{},
+			"message":    "尚未配置 Cloudflare API Token：可在 Miao Panel「设置 → Cloudflare」填写 API Token。",
+		}, nil
+	}
+	tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	view, err := s.app.CloudflareDNSInspect(tctx, domain, subdomain, onlyUnproxied)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"configured": true,
+		"zoneId":     view.ZoneID,
+		"zoneName":   view.ZoneName,
+		"status":     view.Status,
+		"count":      view.Count,
+		"records":    view.Records,
+	}, nil
+}
+
+func (s *Server) listCloudflareWAFRules(ctx context.Context, domain, mode string) (map[string]any, error) {
+	if !s.app.Cloudflare().Configured {
+		return map[string]any{
+			"configured": false,
+			"count":      0,
+			"rules":      []app.CloudflareWAFRuleView{},
+			"message":    "尚未配置 Cloudflare API Token：可在 Miao Panel「设置 → Cloudflare」填写 API Token。",
+		}, nil
+	}
+	tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	rules, err := s.app.CloudflareWAFRules(tctx, domain, mode)
+	if err != nil {
+		return nil, err
+	}
+	if rules == nil {
+		rules = []app.CloudflareWAFRuleView{}
+	}
+	return map[string]any{
+		"configured": true,
+		"count":      len(rules),
+		"rules":      rules,
+	}, nil
+}
+
+func (s *Server) auditCrossCloudPosture(ctx context.Context, domain string, onlyProblems bool) (app.CrossCloudAuditReport, error) {
+	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	rep, err := s.app.AuditCrossCloud(tctx, domain)
+	if err != nil {
+		return app.CrossCloudAuditReport{}, err
+	}
+	if onlyProblems {
+		filtered := make([]app.CrossCloudFinding, 0, len(rep.Findings))
+		for _, fd := range rep.Findings {
+			if fd.Severity != "info" {
+				filtered = append(filtered, fd)
+			}
+		}
+		rep.Findings = filtered
+		rep.Summary.Info = 0
+		rep.Summary.Total = len(filtered)
+	}
+	return rep, nil
 }

@@ -1,6 +1,6 @@
 # Miao Panel
 
-一个**开源、通用**的 AI 服务器与云管理助手，支持 1Panel、宝塔和纯 Linux。任何 Linux 服务器都能用：装了 1Panel、宝塔，或者什么面板都没装；云产品支持腾讯云（EdgeOne、DNSPod、COS、轻量、CVM）和阿里云（ECS、轻量应用服务器、云解析、CDN）。有 Windows 桌面版（双击运行），也有能部署到自己服务器上、用浏览器从任何地方登录的 **Web 版**，两者是同一套代码、同样的功能。
+一个**开源、通用**的 AI 服务器与云管理助手，支持 1Panel、宝塔和纯 Linux。任何 Linux 服务器都能用：装了 1Panel、宝塔，或者什么面板都没装；云产品支持 **Cloudflare**（DNS、橙云/灰云代理、SSL/TLS 模式、缓存刷新、WAF IP 访问控制）、**腾讯云**（EdgeOne、DNSPod、COS、轻量、CVM）和**阿里云**（ECS、轻量应用服务器、云解析、CDN），并内置**跨云 SSL / DNS / WAF / Real-IP 联合巡检引擎**。有 Windows 桌面版（双击运行），也有能部署到自己服务器上、用浏览器从任何地方登录的 **Web 版**，两者是同一套代码、同样的功能。
 
 - **一句话建站**：「把 blog.example.com 上线到我的服务器，走 EO，开 HTTPS」→ 自动完成 EO 站点、加速域名、DNSPod 解析、防火墙、证书和面板建站，并验证结果。
 - **访问统计**：「今天下午流量为什么涨了？」→ 基于 EO 数据分析自动归因（Top IP / URL / UA / 地区）。
@@ -88,6 +88,12 @@
 AI 能看存储桶的设置和文件列表，也能生成修改设置的清单，但不会上传、删除或改动文件。
 
 **阿里云**：在「设置 → 阿里云」填入一个 RAM 用户的 AccessKey（页面上有创建步骤和要勾选的权限），阿里云的轻量应用服务器和云服务器 ECS 就和腾讯云的一起出现在「云服务器」里：账户余额、到期和自动续费（ECS 可以一键开关）、注册域名的到期、流量包、最近 24 小时的 CPU、内存和带宽、防火墙（ECS 是安全组）和快照，开机、关机、重启、创建快照、放行或关闭端口同样先生成清单，能撤销的都能撤销。AI 用 `aliyun_servers` 查看它们。阿里云云解析里的域名出现在「解析」页（添加、修改、暂停、删除记录，一键解析到服务器、IP 或域名，都能撤销）；阿里云 CDN 可以让 AI 刷新或预热缓存。
+
+**Cloudflare 与跨云联合巡检**：在「设置 → Cloudflare」填入 API Token（同时支持 User API Token 与 Account API Token；权限建议勾选 `Zone:Read`、`DNS:Edit`、`Zone Settings:Edit`、`Cache Purge:Purge`、`Firewall Services:Edit`），即可在「解析」「证书」「安全」和 AI 助手中统一管理 Cloudflare 站点：
+
+- **DNS 与橙云/灰云代理**：支持 `cf.dns.record.set` / `add` / `modify` / `delete` 与 `cf.dns.proxy.set` 一键切换橙云代理或灰云直连（开启代理时自动使用 Cloudflare 要求的 `Auto TTL = 1`），所有改动均可一键回滚；
+- **SSL/TLS 模式、缓存与 WAF 访问规则**：支持 `cf.ssl.mode.set`（`off` / `flexible` / `full` / `strict`）、`cf.https.always.set`、`cf.cache.purge`（超过 30 条 URL 自动分批刷新）以及 `cf.ip.block` / `cf.ip.unblock`（自动规范化单 IP `/32`、`/128` 与 `/16`、`/24` 网段），封禁与模式修改均可回滚；
+- **跨云 SSL / DNS / WAF / Real-IP 联合巡检（`AuditCrossCloud`）**：自动把 Cloudflare、腾讯云 EdgeOne/DNSPod/防火墙、阿里云 DNS/安全组与 1Panel/宝塔/Linux 源站配置关联比对，确定性检出 **Cloudflare Flexible + 源站强制 HTTPS 导致的 `ERR_TOO_MANY_REDIRECTS` 死循环**、**Flexible 明文回源「伪 HTTPS」**、**Full (Strict) / EdgeOne HTTPS 回源下源站证书过期或未覆盖导致的 `Error 525/526`**、**灰云记录与旁路 DNS 暴露受保护源站真实 IP**、**源站 Nginx Real-IP 未配置或信任 `0.0.0.0/0` 可被伪造**，以及**源站回源端口 `80/443` 被云防火墙拦截导致的 `Error 522`**，并直接给出可勾选执行的修复清单。
 
 **网站**：侧边栏「网站」页管理每台 1Panel 和宝塔服务器上的网站，像面板自己的网站页一样：启动和停止、添加和删除域名、开关 HTTPS（选证书、HTTP 跳转 HTTPS、HSTS、HTTP/3，没有证书可以一键申请免费证书）、反向代理规则（路径、后端地址、Host）、伪静态（可以从 WordPress、ThinkPHP 等模板开始改）、直接编辑网站的 Nginx 配置文件、看访问日志和错误日志、新建和删除网站。每次修改都先生成清单：改配置文件会列出增删了哪几行，1Panel 先用 `nginx -t` 检查、不通过就保留原文件，执行后能一键撤销；删除网站前先备份。网站经过 EdgeOne 时还能清除和预热 EdgeOne 缓存。宝塔服务器在「连接设置」里填好宝塔的接口密钥后也一样能管理：启停、域名、HTTP 跳转 HTTPS、申请免费证书、反向代理、伪静态、配置文件、日志和立即备份（新建、删除网站和恢复备份还要在宝塔里做）。「备份」里可以立即备份、设置每天自动备份（由 1Panel 的计划任务在服务器上跑，保留几份、放在本机还是 COS 等备份账号），下载备份，或者一键恢复到某一份（恢复前先把现在的样子备份一份）。也可以直接问 AI「给 blog 加一个 /api 的反向代理到 9000 端口」「帮我把网站改成 HTTP 自动跳转 HTTPS」。
 
@@ -181,7 +187,10 @@ GOOS=windows GOARCH=amd64 go build -o MiaoPanel.exe ./cmd/miaopanel  # Windows e
 }
 ```
 
-如果使用了自定义数据目录，可加上 `"args": ["mcp", "--data", "/opt/miaopanel/data"]`（或设置环境变量 `MIAO_DATA`）。内置只读诊断工具包括：`list_servers`、`get_overview_status`、`list_websites`、`list_certificates`、`get_recent_alerts` 和 `query_baize_summary`。
+如果使用了自定义数据目录，可加上 `"args": ["mcp", "--data", "/opt/miaopanel/data"]`（或设置环境变量 `MIAO_DATA`）。内置只读诊断工具（全部在存储层强制只读隔离，严禁修改或导出密钥）包括：
+
+- 基础与监控：`list_servers`、`get_overview_status`、`list_websites`、`list_certificates`、`get_recent_alerts`、`query_baize_summary`；
+- Cloudflare 与跨云巡检：`list_cloudflare_zones`、`inspect_cloudflare_dns`、`list_cloudflare_waf_rules`、`audit_cross_cloud_posture`。
 
 Windows 版要加 `-H=windowsgui` 编译成窗口程序（CI 已经这样做）；程序图标、版本信息和高 DPI 声明在 `cmd/miaopanel/rsrc_windows_*.syso` 里，由 `cmd/miaopanel/winres/` 用 [go-winres](https://github.com/tc-hib/go-winres) 生成：`cd cmd/miaopanel && go-winres make --in winres/winres.json --arch amd64,arm64`。
 

@@ -21,7 +21,7 @@ type localSettings struct{ a *App }
 
 // baseEnv is what steps that do not work on a server run with.
 func (a *App) baseEnv() *actions.Env {
-	return &actions.Env{Cloud: a.tencentClient(), Aliyun: a.aliyunClient(), Local: localSettings{a}, PollInterval: a.PollInterval}
+	return &actions.Env{Cloud: a.tencentClient(), Aliyun: a.aliyunClient(), Cloudflare: a.cloudflareClient(), Local: localSettings{a}, PollInterval: a.PollInterval}
 }
 
 func (l localSettings) ApplyLocal(_ context.Context, op string, v map[string]string) (map[string]string, []string, error) {

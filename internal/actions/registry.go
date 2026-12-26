@@ -631,6 +631,8 @@ func Describe() string {
 			where = "Miao Panel 自己的设置，不需要服务器"
 		} else if ok && strings.HasPrefix(impl.Cloud, "ali_") {
 			where = "阿里云，不需要服务器"
+		} else if ok && strings.HasPrefix(impl.Cloud, "cf_") {
+			where = "Cloudflare，不需要服务器"
 		} else if ok && impl.Cloud != "" {
 			where = "腾讯云，不需要服务器"
 		}

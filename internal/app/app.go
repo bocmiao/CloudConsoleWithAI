@@ -54,6 +54,8 @@ type App struct {
 	AliyunCloudEndpoint func(product, region string) string
 	// AliyunEndpoint, when set, sends Alibaba Cloud SMS there (tests).
 	AliyunEndpoint string
+	// CloudflareEndpoint, when set, overrides Cloudflare API v4 base URL (tests).
+	CloudflareEndpoint string
 	// PollInterval, when set, is how often running actions check on
 	// progress; tests shorten it.
 	PollInterval time.Duration

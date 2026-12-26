@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/bocmiao/CloudConsoleWithAI/internal/app"
+	"github.com/bocmiao/CloudConsoleWithAI/internal/cloudflare"
+	"github.com/bocmiao/CloudConsoleWithAI/internal/cloudflare/cftest"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/secrets"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/store"
 )
@@ -98,16 +100,20 @@ func TestHandshakeToolsListAndNotifications(t *testing.T) {
 
 	listRes, _ := resps[2]["result"].(map[string]any)
 	tools, _ := listRes["tools"].([]any)
-	if len(tools) != 6 {
-		t.Fatalf("expected 6 read-only tools, got %d", len(tools))
+	if len(tools) != 10 {
+		t.Fatalf("expected 10 read-only tools, got %d", len(tools))
 	}
 	wantNames := map[string]bool{
-		"list_servers":        true,
-		"get_overview_status": true,
-		"list_websites":       true,
-		"list_certificates":   true,
-		"get_recent_alerts":   true,
-		"query_baize_summary": true,
+		"list_servers":              true,
+		"get_overview_status":       true,
+		"list_websites":             true,
+		"list_certificates":         true,
+		"get_recent_alerts":         true,
+		"query_baize_summary":       true,
+		"list_cloudflare_zones":     true,
+		"inspect_cloudflare_dns":    true,
+		"list_cloudflare_waf_rules": true,
+		"audit_cross_cloud_posture": true,
 	}
 	for _, raw := range tools {
 		tool, _ := raw.(map[string]any)
@@ -271,6 +277,101 @@ func TestReadOnlyDiagnosticToolsAndSecretIsolation(t *testing.T) {
 	allCerts := extractToolJSON(t, certResps[1])
 	if attCerts["count"] != float64(1) || allCerts["count"] != float64(2) {
 		t.Fatalf("certificate attention filtering mismatch: attention=%+v all=%+v", attCerts, allCerts)
+	}
+}
+
+func TestCloudflareAndCrossCloudAuditMCPTools(t *testing.T) {
+	srv, a := newTestServer(t)
+
+	// 1. Unconfigured Cloudflare tools return configured=false gracefully without error.
+	unconfResps := runRPC(t, srv,
+		`{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"list_cloudflare_zones","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"inspect_cloudflare_dns","arguments":{"domain":"example.com"}}}`,
+		`{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"list_cloudflare_waf_rules","arguments":{}}}`,
+	)
+	for i, resp := range unconfResps {
+		data := extractToolJSON(t, resp)
+		if data["configured"] != false {
+			t.Fatalf("unconfigured response %d expected configured=false, got %+v", i, data)
+		}
+	}
+
+	// Missing required domain argument in inspect_cloudflare_dns returns errInvalidParams.
+	badResps := runRPC(t, srv,
+		`{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect_cloudflare_dns","arguments":{}}}`,
+	)
+	if errObj, _ := badResps[0]["error"].(map[string]any); errObj == nil || errObj["code"] != float64(errInvalidParams) {
+		t.Fatalf("expected invalid params for missing domain, got %+v", badResps[0])
+	}
+
+	// 2. Seed Cloudflare fake with flexible SSL + origin redirect + grey-cloud IP leak + WAF rule.
+	cf := cftest.Start(t)
+	a.CloudflareEndpoint = cf.URL
+	const cfSecretToken = "cf_mcp_top_secret_token_9876543210abcdef"
+	cf.Lock()
+	cf.ExpectedToken = cfSecretToken
+	cf.Zones[0].SSL = "flexible"
+	cf.Unlock()
+	cf.SeedRecord(cftest.DefaultZoneID, cloudflare.DNSRecord{
+		Type: "A", Subdomain: "direct", Content: "81.68.79.253", Proxied: false, TTL: 300,
+	})
+	cf.SeedAccessRule(cftest.DefaultZoneID, "block", "ip", "198.51.100.42", "Miao Panel 封禁")
+
+	if _, err := a.SaveCloudflare(cfSecretToken); err != nil {
+		t.Fatalf("SaveCloudflare: %v", err)
+	}
+
+	sv, err := a.AddServer(app.AddServerRequest{
+		Name: "源站机器", Host: "81.68.79.253", Port: 22, Username: "root", AuthKind: "password", Password: "pw",
+	})
+	if err != nil {
+		t.Fatalf("AddServer: %v", err)
+	}
+	if err := a.Store.SaveProfile(sv.ID, "== system ==\nos: Ubuntu 24.04\n== web ==\nnginx: nginx/1.24.0\nserver_name blog.example.com;\nreturn 301 https://$host$request_uri;\n", "linux"); err != nil {
+		t.Fatalf("SaveProfile: %v", err)
+	}
+
+	resps := runRPC(t, srv,
+		`{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"list_cloudflare_zones","arguments":{"domain":"example.com"}}}`,
+		`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"inspect_cloudflare_dns","arguments":{"domain":"example.com"}}}`,
+		`{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"inspect_cloudflare_dns","arguments":{"domain":"example.com","only_unproxied":true}}}`,
+		`{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"list_cloudflare_waf_rules","arguments":{"mode":"block"}}}`,
+		`{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"audit_cross_cloud_posture","arguments":{"only_problems":true}}}`,
+	)
+	if len(resps) != 5 {
+		t.Fatalf("expected 5 responses, got %d", len(resps))
+	}
+
+	rawDump, _ := json.Marshal(resps)
+	if strings.Contains(string(rawDump), cfSecretToken) {
+		t.Fatal("MCP output leaked Cloudflare Bearer token!")
+	}
+
+	zonesData := extractToolJSON(t, resps[0])
+	if zonesData["configured"] != true || zonesData["count"] != float64(1) {
+		t.Fatalf("unexpected list_cloudflare_zones: %+v", zonesData)
+	}
+
+	allDNS := extractToolJSON(t, resps[1])
+	unproxiedDNS := extractToolJSON(t, resps[2])
+	if allDNS["count"] != float64(2) || unproxiedDNS["count"] != float64(1) {
+		t.Fatalf("unexpected inspect_cloudflare_dns counts: all=%+v unproxied=%+v", allDNS, unproxiedDNS)
+	}
+	unproxRecs, _ := unproxiedDNS["records"].([]any)
+	firstRec, _ := unproxRecs[0].(map[string]any)
+	if firstRec["serverId"] != float64(sv.ID) || firstRec["proxied"] != false {
+		t.Fatalf("expected matched origin serverId=%d on unproxied record, got %+v", sv.ID, firstRec)
+	}
+
+	wafData := extractToolJSON(t, resps[3])
+	if wafData["count"] != float64(1) {
+		t.Fatalf("unexpected list_cloudflare_waf_rules: %+v", wafData)
+	}
+
+	auditData := extractToolJSON(t, resps[4])
+	summary, _ := auditData["summary"].(map[string]any)
+	if summary["crit"] == float64(0) || summary["warn"] == float64(0) {
+		t.Fatalf("expected both crit (redirect loop) and warn (IP leak / realip) findings, got %+v", auditData)
 	}
 }
 

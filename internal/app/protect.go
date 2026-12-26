@@ -27,24 +27,51 @@ type BlockedZone struct {
 	IPs  []string `json:"ips"`
 }
 
-// Blocked lists the IPs Miao Panel blocked on each EdgeOne site.
+// Blocked lists the IPs Miao Panel blocked on each EdgeOne and Cloudflare site.
 func (a *App) Blocked(ctx context.Context) ([]BlockedZone, error) {
 	c := a.tencentClient()
+	cf := a.cloudflareClient()
 	out := []BlockedZone{}
-	if c == nil {
-		return out, nil
-	}
-	zones, err := c.Zones(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, z := range zones {
-		p, err := c.SecurityPolicy(ctx, z.ZoneID)
+	byZone := map[string]int{}
+	var eoErr error
+	if c != nil {
+		zones, err := c.Zones(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("读取 EdgeOne 站点 %s 的安全策略失败：%w", z.ZoneName, err)
+			eoErr = err
+		} else {
+			for _, z := range zones {
+				p, err := c.SecurityPolicy(ctx, z.ZoneID)
+				if err != nil {
+					eoErr = fmt.Errorf("读取 EdgeOne 站点 %s 的安全策略失败：%w", z.ZoneName, err)
+					break
+				}
+				if ips := actions.BlockedIPs(p); len(ips) > 0 {
+					byZone[strings.ToLower(z.ZoneName)] = len(out)
+					out = append(out, BlockedZone{Zone: z.ZoneName, IPs: ips})
+				}
+			}
 		}
-		if ips := actions.BlockedIPs(p); len(ips) > 0 {
-			out = append(out, BlockedZone{Zone: z.ZoneName, IPs: ips})
+	}
+	if eoErr != nil && cf == nil {
+		return nil, eoErr
+	}
+	if cf != nil {
+		cfZones, cfErr := a.cfBlockedZones(ctx, cf)
+		if cfErr != nil && c == nil {
+			return nil, cfErr
+		}
+		for _, cz := range cfZones {
+			key := strings.ToLower(cz.Zone)
+			if idx, ok := byZone[key]; ok {
+				for _, ip := range cz.IPs {
+					if !contains(out[idx].IPs, ip) {
+						out[idx].IPs = append(out[idx].IPs, ip)
+					}
+				}
+			} else {
+				byZone[key] = len(out)
+				out = append(out, cz)
+			}
 		}
 	}
 	return out, nil
@@ -255,30 +282,38 @@ func (a *App) blockPlanForZone(ctx context.Context, actor, source string, ips []
 // search engine crawlers already verified. A step left with no IP is
 // dropped. It says what it took out.
 func (a *App) screenBlocks(ctx context.Context, steps []core.Step) ([]core.Step, []string, error) {
-	check := map[string]string{}
+	eoCheck := map[string]string{}
+	allCheck := map[string]bool{}
 	split := func(st core.Step) []string {
 		s, _ := st.Params["ips"].(string)
 		return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '，' || r == ';' || r == '\n' })
 	}
+	isBlockCap := func(c string) bool { return c == "eo.ip.block" || c == "cf.ip.block" }
 	for _, st := range steps {
-		if st.Capability == "eo.ip.block" {
-			for _, ip := range split(st) {
-				if net.ParseIP(ip) != nil && !visits.Private(ip) {
-					check[ip] = ""
-				}
+		if !isBlockCap(st.Capability) {
+			continue
+		}
+		for _, ip := range split(st) {
+			allCheck[ip] = true
+			if st.Capability == "eo.ip.block" && net.ParseIP(ip) != nil && !visits.Private(ip) {
+				eoCheck[ip] = ""
 			}
 		}
 	}
-	if len(check) == 0 {
+	if len(allCheck) == 0 {
 		return steps, nil, nil
 	}
-	nodes, err := a.edgeOneNodes(ctx, check)
-	if err != nil {
-		return nil, nil, userErr("没能向 EdgeOne 核对这些 IP 是不是它的节点（%v），为了不误封，这次没有提交", err)
+	var nodes map[string]bool
+	if len(eoCheck) > 0 {
+		var err error
+		nodes, err = a.edgeOneNodes(ctx, eoCheck)
+		if err != nil {
+			return nil, nil, userErr("没能向 EdgeOne 核对这些 IP 是不是它的节点（%v），为了不误封，这次没有提交", err)
+		}
 	}
 	a.ipf.mu.Lock()
 	crawler := map[string]string{}
-	for ip := range check {
+	for ip := range allCheck {
 		if f, ok := a.ipf.crawler[ip]; ok && f.v.name != "" {
 			crawler[ip] = f.v.name
 		}
@@ -287,7 +322,7 @@ func (a *App) screenBlocks(ctx context.Context, steps []core.Step) ([]core.Step,
 	var out []core.Step
 	var notes []string
 	for _, st := range steps {
-		if _, ok := st.Params["ips"].(string); st.Capability != "eo.ip.block" || !ok {
+		if _, ok := st.Params["ips"].(string); !isBlockCap(st.Capability) || !ok {
 			out = append(out, st) // not written as text: the check of the step says so
 			continue
 		}
@@ -296,7 +331,7 @@ func (a *App) screenBlocks(ctx context.Context, steps []core.Step) ([]core.Step,
 			switch {
 			case net.ParseIP(ip) != nil && visits.Private(ip):
 				notes = append(notes, ip+"：内网地址")
-			case nodes[ip]:
+			case st.Capability == "eo.ip.block" && nodes[ip]:
 				notes = append(notes, ip+"：EdgeOne 的节点，不是访客")
 			case crawler[ip] != "":
 				notes = append(notes, ip+"：已验证的搜索引擎爬虫（"+crawler[ip]+"）")

@@ -106,7 +106,7 @@ func (a *App) Diagnostics(w io.Writer) error {
 		"version": a.Version, "os": runtime.GOOS, "arch": runtime.GOARCH, "go": runtime.Version(),
 		"generatedAt": time.Now().UTC().Format(time.RFC3339), "docker": update.InDocker(), "secretStore": a.Secrets.Kind(),
 	}
-	set := map[string]any{"tencent": a.Tencent().Configured, "aliyun": a.Aliyun().Configured}
+	set := map[string]any{"tencent": a.Tencent().Configured, "aliyun": a.Aliyun().Configured, "cloudflare": a.Cloudflare().Configured}
 	if ai, err := a.AISettings(); err == nil {
 		set["ai"] = map[string]any{"preset": ai.PresetID, "model": ai.Model, "hasKey": ai.HasKey}
 	}

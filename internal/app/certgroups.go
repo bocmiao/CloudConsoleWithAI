@@ -146,7 +146,7 @@ func groupCertificates(entries []CertEntry, live []LiveCert) ([]CertGroup, []Cer
 	}
 	for _, e := range entries {
 		switch {
-		case e.Source == "eo" && e.Renew == "—":
+		case (e.Source == "eo" || e.Source == "cloudflare") && e.Renew == "—":
 			noHTTPS = append(noHTTPS, e)
 		case e.Source == "eo" && !e.AutoRenew && e.ID != "":
 			eoUsing = append(eoUsing, e) // an uploaded certificate: linked below

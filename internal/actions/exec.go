@@ -17,6 +17,7 @@ import (
 
 	"github.com/bocmiao/CloudConsoleWithAI/internal/aliyun"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/btpanel"
+	"github.com/bocmiao/CloudConsoleWithAI/internal/cloudflare"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/onepanel"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/sshx"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/tencent"
@@ -36,6 +37,8 @@ type Env struct {
 	Cloud *tencent.Client
 	// Aliyun is set when 阿里云 credentials are configured.
 	Aliyun *aliyun.Client
+	// Cloudflare is set when a Cloudflare API Token is configured.
+	Cloudflare *cloudflare.Client
 	// BT is set when the server's 宝塔 API is configured.
 	BT *btpanel.Client
 	// Local changes Miao Panel's own settings.

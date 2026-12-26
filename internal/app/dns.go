@@ -28,13 +28,14 @@ type EOZoneView struct {
 
 // DNSDomainView is one DNSPod domain.
 type DNSDomainView struct {
-	Name    string      `json:"name"`
-	Status  string      `json:"status"`  // ENABLE, PAUSE, SPAM
-	DNSOK   bool        `json:"dnsOk"`   // its name servers are DNSPod's
-	Grade   string      `json:"grade"`   // DNSPod plan
-	Records uint64      `json:"records"` // number of records
-	EdgeOne *EOZoneView `json:"edgeone"` // its EdgeOne site, if any
-	// Provider is where it is hosted: dnspod (Tencent Cloud) or alidns.
+	Name       string       `json:"name"`
+	Status     string       `json:"status"`               // ENABLE, PAUSE, SPAM
+	DNSOK      bool         `json:"dnsOk"`                // its name servers are DNSPod's
+	Grade      string       `json:"grade"`                // DNSPod plan
+	Records    uint64       `json:"records"`              // number of records
+	EdgeOne    *EOZoneView  `json:"edgeone"`              // its EdgeOne site, if any
+	Cloudflare *CFZoneBrief `json:"cloudflare,omitempty"` // its Cloudflare zone, if any
+	// Provider is where it is hosted: dnspod (Tencent Cloud), alidns or cloudflare.
 	Provider string `json:"provider"`
 }
 
@@ -43,9 +44,10 @@ type DNSDomainView struct {
 type DNSDomainsView struct {
 	Domains []DNSDomainView `json:"domains"`
 	EOError string          `json:"eoError,omitempty"`
-	// DNSPodError and AliError say why a provider's domains are missing.
+	// DNSPodError, AliError and CFError say why a provider's domains are missing.
 	DNSPodError string `json:"dnspodError,omitempty"`
 	AliError    string `json:"aliError,omitempty"`
+	CFError     string `json:"cfError,omitempty"`
 }
 
 // EORecordView is what EdgeOne does for a record's name.
@@ -74,6 +76,8 @@ type DNSRecordView struct {
 	Remark    string        `json:"remark,omitempty"`
 	System    bool          `json:"system,omitempty"` // DNSPod's own NS records
 	UpdatedOn string        `json:"updatedOn,omitempty"`
+	Proxied   bool          `json:"proxied,omitempty"`   // Cloudflare orange cloud
+	Proxiable bool          `json:"proxiable,omitempty"` // Cloudflare proxiable record type
 	EdgeOne   *EORecordView `json:"edgeone,omitempty"`
 }
 
@@ -110,17 +114,17 @@ func zoneView(z tencent.Zone) *EOZoneView {
 	return &EOZoneView{ID: z.ZoneID, Name: z.ZoneName, Type: z.Type, Status: z.Status, Paused: z.Paused}
 }
 
-// DNSDomains lists the DNSPod domains and their EdgeOne sites, and the
-// 阿里云 云解析 domains.
+// DNSDomains lists the DNSPod domains and their EdgeOne sites, the
+// 阿里云 云解析 domains, and the Cloudflare zones.
 func (a *App) DNSDomains(ctx context.Context) (DNSDomainsView, error) {
-	c, ali := a.tencentClient(), a.aliyunClient()
-	if c == nil && ali == nil {
-		return DNSDomainsView{}, userErr("请先在「设置」填写腾讯云或阿里云的密钥")
+	c, ali, cf := a.tencentClient(), a.aliyunClient(), a.cloudflareClient()
+	if c == nil && ali == nil && cf == nil {
+		return DNSDomainsView{}, userErr("请先在「设置」填写腾讯云、阿里云或 Cloudflare 的密钥")
 	}
 	out := DNSDomainsView{Domains: []DNSDomainView{}}
 	if c != nil {
 		if err := a.dnspodDomains(ctx, c, &out); err != nil {
-			if ali == nil {
+			if ali == nil && cf == nil {
 				return DNSDomainsView{}, err
 			}
 			out.DNSPodError = err.Error()
@@ -128,8 +132,25 @@ func (a *App) DNSDomains(ctx context.Context) (DNSDomainsView, error) {
 	}
 	if ali != nil {
 		a.aliDomains(ctx, ali, &out)
-		if out.AliError != "" && c == nil {
+		if out.AliError != "" && c == nil && cf == nil {
 			return DNSDomainsView{}, userErr("%s", out.AliError)
+		}
+	}
+	if cf != nil {
+		a.cfDomains(ctx, cf, &out)
+		if out.CFError != "" && c == nil && ali == nil {
+			return DNSDomainsView{}, userErr("%s", out.CFError)
+		}
+	}
+	if len(out.Domains) == 0 {
+		var errs []string
+		for _, msg := range []string{out.DNSPodError, out.AliError, out.CFError} {
+			if msg != "" {
+				errs = append(errs, msg)
+			}
+		}
+		if len(errs) > 0 {
+			return DNSDomainsView{}, userErr("%s", strings.Join(errs, "；"))
 		}
 	}
 	sort.SliceStable(out.Domains, func(i, j int) bool { return out.Domains[i].Name < out.Domains[j].Name })
@@ -164,6 +185,17 @@ func isEOCname(v string) bool {
 func (a *App) DNSRecords(ctx context.Context, domain, provider string) (DNSRecordsView, error) {
 	if provider == "alidns" {
 		return a.aliRecords(ctx, domain)
+	}
+	if provider == "cloudflare" {
+		return a.cfRecords(ctx, domain)
+	}
+	if provider == "" && a.tencentClient() == nil {
+		if a.cloudflareClient() != nil {
+			return a.cfRecords(ctx, domain)
+		}
+		if a.aliyunClient() != nil {
+			return a.aliRecords(ctx, domain)
+		}
 	}
 	c, err := needTencent(a)
 	if err != nil {
@@ -267,6 +299,9 @@ func (a *App) DNSLines(ctx context.Context, domain, provider string) ([]string, 
 	if provider == "alidns" {
 		return a.aliLines(ctx, domain), nil
 	}
+	if provider == "cloudflare" {
+		return []string{"默认"}, nil
+	}
 	c, err := needTencent(a)
 	if err != nil {
 		return nil, err
@@ -325,10 +360,11 @@ type DNSRequest struct {
 	Protocol string `json:"protocol"` // quick with EdgeOne: HTTP or HTTPS to the origin
 	Area     string `json:"area"`     // quick with EdgeOne, new site: mainland, overseas, global
 
-	// Provider is where the domain is hosted: dnspod (the default) or
-	// alidns, whose record IDs come as RID.
+	// Provider is where the domain is hosted: dnspod (the default),
+	// alidns, or cloudflare, whose record IDs come as RID.
 	Provider string `json:"provider"`
 	RID      string `json:"rid"`
+	Proxied  *bool  `json:"proxied,omitempty"`
 }
 
 func recordText(typ, value string, mx int) string {
@@ -349,6 +385,9 @@ func lineText(line string) string {
 func (a *App) ProposeDNS(ctx context.Context, req DNSRequest) (PlanView, error) {
 	if req.Provider == "alidns" {
 		return a.proposeAliDNS(ctx, req)
+	}
+	if req.Provider == "cloudflare" {
+		return a.proposeCFDNS(ctx, req)
 	}
 	c, err := needTencent(a)
 	if err != nil {

@@ -138,6 +138,12 @@ func (s *Server) routes() {
 	api("GET /api/aliyun/servers", s.aliyunServers)
 	api("GET /api/aliyun/servers/{region}/{instance}", s.aliyunDetail)
 	api("POST /api/aliyun/servers/plan", s.aliyunPlan)
+	api("GET /api/settings/cloudflare", s.getCloudflare)
+	api("PUT /api/settings/cloudflare", s.putCloudflare)
+	api("DELETE /api/settings/cloudflare", s.deleteCloudflare)
+	api("POST /api/settings/cloudflare/test", s.testCloudflare)
+	api("GET /api/cloudflare/zones", s.cloudflareZones)
+	api("GET /api/cloud/audit", s.cloudAudit)
 	api("GET /api/cloud/account", s.cloudAccount)
 	api("GET /api/cdn", s.cdnDomains)
 	api("GET /api/cloud/alarms", s.cloudAlarms)
@@ -930,6 +936,37 @@ func (s *Server) testAliyun(_ http.ResponseWriter, r *http.Request) (any, error)
 
 func (s *Server) aliyunServers(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return s.app.AliyunServers(r.Context(), r.URL.Query().Get("refresh") == "1")
+}
+
+func (s *Server) getCloudflare(_ http.ResponseWriter, _ *http.Request) (any, error) {
+	return s.app.Cloudflare(), nil
+}
+
+func (s *Server) putCloudflare(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return s.app.SaveCloudflare(req.Token)
+}
+
+func (s *Server) deleteCloudflare(_ http.ResponseWriter, _ *http.Request) (any, error) {
+	return s.app.ClearCloudflare(), nil
+}
+
+func (s *Server) testCloudflare(_ http.ResponseWriter, r *http.Request) (any, error) {
+	info, err := s.app.TestCloudflare(r.Context())
+	return map[string]string{"info": info}, err
+}
+
+func (s *Server) cloudflareZones(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return s.app.CloudflareZones(r.Context(), r.URL.Query().Get("domain"))
+}
+
+func (s *Server) cloudAudit(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return s.app.AuditCrossCloud(r.Context(), r.URL.Query().Get("domain"))
 }
 
 func (s *Server) aliyunDetail(w http.ResponseWriter, r *http.Request) (any, error) {

@@ -229,6 +229,10 @@ func (a *App) gatherCertificates(ctx context.Context) (CertOverview, error) {
 		go func() { defer wg.Done(); add(a.eoCerts(ctx, c)) }()
 		go func() { defer wg.Done(); add(sslCerts(ctx, a.tencentClient())) }()
 	}
+	if cf := a.cloudflareClient(); cf != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); add(a.cfCerts(ctx, cf)) }()
+	}
 	servers, err := a.Store.ListServers()
 	if err != nil {
 		return ov, err
@@ -446,7 +450,7 @@ func liveDomains(entries []CertEntry) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, e := range entries {
-		if e.Source == "tencent_ssl" || (e.Source == "eo" && e.Renew == "—") {
+		if e.Source == "tencent_ssl" || ((e.Source == "eo" || e.Source == "cloudflare") && e.Renew == "—") {
 			continue
 		}
 		names := e.Names
@@ -562,7 +566,11 @@ func (a *App) toolCertificates(ctx context.Context, raw json.RawMessage) (string
 	}
 	for _, e := range ov.NoHTTPS {
 		if match(e.Domain) {
-			fmt.Fprintf(&b, "- EdgeOne 域名 %s 没有开启 HTTPS\n", e.Domain)
+			if e.Source == "cloudflare" {
+				fmt.Fprintf(&b, "- Cloudflare 站点 %s 没有开启 HTTPS\n", e.Domain)
+			} else {
+				fmt.Fprintf(&b, "- EdgeOne 域名 %s 没有开启 HTTPS\n", e.Domain)
+			}
 		}
 	}
 	for _, l := range ov.Live {

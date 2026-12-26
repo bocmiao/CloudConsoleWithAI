@@ -353,7 +353,7 @@ func (a *App) preloadRound(ctx context.Context) {
 			})
 		}
 	}
-	if a.tencentClient() != nil || a.aliyunClient() != nil {
+	if a.tencentClient() != nil || a.aliyunClient() != nil || a.cloudflareClient() != nil {
 		run(func() {
 			wait(warmPage(ctx, a, "page_dns_domains", a.DNSDomains))
 			v, _, err := a.DNSDomainsPage(ctx, PageLatest)

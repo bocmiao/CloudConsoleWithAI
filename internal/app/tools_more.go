@@ -322,7 +322,7 @@ func (a *App) toolMiaoPanel(ctx context.Context, _ json.RawMessage) (string, err
 	}
 	b.WriteString("\n")
 	servers, _ := a.Store.ListServers()
-	fmt.Fprintf(&b, "服务器 %d 台；腾讯云密钥 %s；阿里云密钥 %s\n", len(servers), yesNo(a.tencentClient() != nil), yesNo(a.aliyunClient() != nil))
+	fmt.Fprintf(&b, "服务器 %d 台；腾讯云密钥 %s；阿里云密钥 %s；Cloudflare 密钥 %s\n", len(servers), yesNo(a.tencentClient() != nil), yesNo(a.aliyunClient() != nil), yesNo(a.cloudflareClient() != nil))
 	if s, err := a.AISettings(); err == nil {
 		fmt.Fprintf(&b, "AI 模型：%s", s.Model)
 		if spent, err := a.Store.MonthCost(); err == nil {
@@ -397,8 +397,8 @@ func (a *App) toolBlockedIPs(ctx context.Context, raw json.RawMessage) (string, 
 	if err != nil {
 		return "", err
 	}
-	if a.tencentClient() == nil {
-		return "还没有配置腾讯云密钥，没有 EdgeOne 封禁。", nil
+	if a.tencentClient() == nil && a.cloudflareClient() == nil {
+		return "还没有配置腾讯云或 Cloudflare 密钥，没有边缘封禁记录。", nil
 	}
 	auto := map[string]AutoBlocked{}
 	for _, x := range a.AutoBlock().Blocked {
@@ -406,7 +406,7 @@ func (a *App) toolBlockedIPs(ctx context.Context, raw json.RawMessage) (string, 
 	}
 	var b strings.Builder
 	if len(zones) == 0 {
-		b.WriteString("EdgeOne 的站点里没有 Miao Panel 封禁的 IP。\n")
+		b.WriteString("EdgeOne 和 Cloudflare 的站点里没有 Miao Panel 封禁的 IP。\n")
 	}
 	for _, z := range zones {
 		fmt.Fprintf(&b, "站点 %s 封禁了 %d 个：\n", z.Zone, len(z.IPs))
@@ -422,6 +422,6 @@ func (a *App) toolBlockedIPs(ctx context.Context, raw json.RawMessage) (string, 
 			b.WriteString("\n")
 		}
 	}
-	b.WriteString("解封用 eo.ip.unblock（domain 填站点，ips 填要解封的）。")
+	b.WriteString("解封用 eo.ip.unblock 或 cf.ip.unblock（domain 填站点，ips 填要解封的）。")
 	return b.String(), nil
 }

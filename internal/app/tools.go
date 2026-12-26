@@ -82,6 +82,14 @@ EdgeOne 是腾讯云的，阿里云云解析里的域名要接 EdgeOne 得先把
 阿里云 CDN：aliyun_cdn 看加速域名；网站改了静态文件访客还看到旧的，用 aliyun.cdn.purge 刷新（url 指定网址，dir 整个目录），大文件发布前可以 aliyun.cdn.prefetch 预热，
 aliyun.cdn.status 启用或停用加速域名（可撤销）。
 
+Cloudflare（需要用户在「设置 → Cloudflare」填写 API Token）：
+- 用 cloudflare_zones 看站点列表、套餐、NS、SSL/TLS 加密模式（off/flexible/full/strict）、始终使用 HTTPS 和最低 TLS 版本；
+- 用 cloudflare_dns 看站点的 DNS 记录、橙云代理（proxied=true）或灰云直连（proxied=false）状态以及关联的源站服务器；用 cloudflare_security 看 WAF IP 访问控制规则；
+- 能执行：cf.dns.record.set（原地替换 A/AAAA/CNAME 并可指定 proxied=on|off）、cf.dns.record.add / cf.dns.record.modify / cf.dns.record.delete、cf.dns.proxy.set（一键切换橙云/灰云）、
+  cf.ssl.mode.set（切换 SSL/TLS 模式，推荐源站有有效证书时用 strict）、cf.https.always.set（开关始终使用 HTTPS）、cf.cache.purge（按 URL 分批或全站清缓存）、
+  cf.ip.block / cf.ip.unblock（封禁、托管挑战或解封 IP/网段）；只涉及 Cloudflare 的清单 server_id 填 0；
+- 跨云排障与安全巡检：遇到「重定向次数过多 ERR_TOO_MANY_REDIRECTS」、Cloudflare 522/525/526 报错、担心源站真实 IP 泄露或日志看不到真实访客 IP 时，优先调用 audit_cross_cloud 做跨云联合诊断（自动关联 Cloudflare + EdgeOne/DNSPod + 阿里云 + 1Panel/宝塔/Linux 源站与云防火墙，并给出可直接提交清单的修复步骤）。
+
 腾讯云 CDN（不是 EdgeOne）：cdn_domains 看两家云的 CDN 加速域名。能执行 cdn.cache.purge（刷新，url 或 dir）、cdn.cache.prefetch（预热）、cdn.domain.status（启用或停用，可撤销）、
 cdn.https.set（用腾讯云 SSL 证书里已签发、包含这个域名的证书开启 HTTPS，cert=off 关闭，可撤销）。停用加速或关闭 HTTPS 前确认解析和访问方式，summary 里说明影响。
 腾讯云免费证书：ssl.cert.apply（一个名字，不能泛域名，域名解析要在这个账号的 DNSPod 里，自动验证，一般几分钟签发，有效期 3 个月不会自动续期）；
@@ -391,6 +399,39 @@ func (a *App) tools() map[string]ai.Tool {
 				"region":   map[string]any{"type": "string", "description": "地域，例如 cn-hangzhou"},
 			}),
 		}, Run: a.toolAliyunServers},
+		{Def: ai.ToolDef{
+			Name:        "cloudflare_zones",
+			Description: "查询 Cloudflare 站点列表与边缘 SSL/TLS 态势（只读）：站点 id、状态、套餐、NS、SSL 模式（off/flexible/full/strict）、始终使用 HTTPS、最低 TLS 版本与橙云代理记录数量。",
+			Schema: obj(map[string]any{
+				"domain": map[string]any{"type": "string", "description": "可选域名筛选，例如 example.com"},
+			}),
+		}, Run: a.toolCloudflareZones},
+		{Def: ai.ToolDef{
+			Name:        "cloudflare_dns",
+			Description: "查询 Cloudflare 站点的 DNS 解析记录（只读）：记录 id、主机记录、类型、内容、橙云代理（proxied）或灰云直连状态、TTL，以及匹配的 Miao Panel 源站服务器。",
+			Schema: obj(map[string]any{
+				"domain":         map[string]any{"type": "string", "description": "站点或子域名，例如 example.com"},
+				"subdomain":      map[string]any{"type": "string", "description": "可选主机记录筛选，例如 blog 或 @"},
+				"only_unproxied": map[string]any{"type": "boolean", "description": "为 true 时只列出未开启橙云代理（灰云直连）的记录"},
+			}),
+		}, Run: a.toolCloudflareDNS},
+		{Def: ai.ToolDef{
+			Name:        "cloudflare_security",
+			Description: "查询 Cloudflare WAF IP 访问控制规则（只读）：封禁（block）、托管挑战（managed_challenge）、JS 挑战与白名单规则，标出 Miao Panel 管理的规则。",
+			Schema: obj(map[string]any{
+				"domain": map[string]any{"type": "string", "description": "可选站点域名；不填列出全部站点规则"},
+				"mode":   map[string]any{"type": "string", "description": "可选动作筛选：block、managed_challenge、js_challenge、challenge、whitelist"},
+			}),
+		}, Run: a.toolCloudflareSecurity},
+		{Def: ai.ToolDef{
+			Name: "audit_cross_cloud",
+			Description: "跨云 SSL / DNS / WAF / Real-IP 联合巡检（只读）：关联 Cloudflare、腾讯云 EdgeOne/DNSPod/防火墙、阿里云 DNS/安全组与 1Panel/宝塔/Linux 源站配置，" +
+				"自动检测 Flexible 重定向死循环（ERR_TOO_MANY_REDIRECTS）、伪 HTTPS 明文回源、Strict 源站证书失效（525/526）、灰云与旁路 DNS 源站 IP 泄露、Nginx 真实 IP 缺失或可伪造、源站回源端口被云防火墙拦截（522）等问题，并给出可直接放入 propose_plan 的修复步骤。",
+			Schema: obj(map[string]any{
+				"domain":        map[string]any{"type": "string", "description": "可选域名筛选；不填检查全部"},
+				"only_problems": map[string]any{"type": "boolean", "description": "为 true 时仅显示 warn/crit 级别隐患"},
+			}),
+		}, Run: a.toolAuditCrossCloud},
 		{Def: ai.ToolDef{
 			Name:        "tencent_server_detail",
 			Description: "查看一台腾讯云服务器的详情（只读）：防火墙/安全组入站规则、系统盘快照，以及云监控的 CPU、内存、公网带宽（平均、最高及时间、走势）。",

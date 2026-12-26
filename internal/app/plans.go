@@ -280,7 +280,7 @@ func (a *App) env(ctx context.Context, id int64) (store.Server, *actions.Env, er
 			return sv, nil, err
 		}
 	}
-	env.Cloud, env.Aliyun, env.Local = a.tencentClient(), a.aliyunClient(), localSettings{a}
+	env.Cloud, env.Aliyun, env.Cloudflare, env.Local = a.tencentClient(), a.aliyunClient(), a.cloudflareClient(), localSettings{a}
 	return sv, env, nil
 }
 
@@ -493,7 +493,7 @@ func (a *App) runPlan(planID, serverID int64, who string) {
 			st.Log = log
 			_ = a.savePlan(&v)
 		})
-		if who == "user" && out.Status == actions.StatusDone && (st.Capability == "eo.ip.block" || st.Capability == "eo.ip.unblock") {
+		if who == "user" && out.Status == actions.StatusDone && (st.Capability == "eo.ip.block" || st.Capability == "eo.ip.unblock" || st.Capability == "cf.ip.block" || st.Capability == "cf.ip.unblock") {
 			a.forgetAutoBlocked(out.Result["zone"], strings.Split(r.Values["ips"], ","))
 		}
 		logErr := a.finishAction(&entry, out)
