@@ -166,6 +166,23 @@ GOOS=windows GOARCH=amd64 go build -o MiaoPanel.exe ./cmd/miaopanel  # Windows e
 
 运行参数：`--port`（默认 18765，被占用时自动换一个）、`--data`（数据目录，默认是用户配置目录下的 `MiaoPanel`）、`--browser`（Windows 上用浏览器代替独立窗口）、`--no-browser`（浏览器模式下不自动打开浏览器）。
 
+## 接入外部 AI 客户端（内置只读 MCP 服务）
+
+`miaopanel mcp` 通过标准输入输出（stdio）运行 **MCP JSON-RPC 2.0** 服务，让 Claude Desktop、Cursor、Antigravity 等外部 AI 工具直接查看你的服务器状态、网站列表、SSL 证书到期情况、监控告警与 Baize 流量摘要。该模式**严格只读**，不会暴露任何密码或 API Token，也不允许执行未确认的服务器修改。
+
+```json
+{
+  "mcpServers": {
+    "miaopanel": {
+      "command": "miaopanel",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+如果使用了自定义数据目录，可加上 `"args": ["mcp", "--data", "/opt/miaopanel/data"]`（或设置环境变量 `MIAO_DATA`）。内置只读诊断工具包括：`list_servers`、`get_overview_status`、`list_websites`、`list_certificates`、`get_recent_alerts` 和 `query_baize_summary`。
+
 Windows 版要加 `-H=windowsgui` 编译成窗口程序（CI 已经这样做）；程序图标、版本信息和高 DPI 声明在 `cmd/miaopanel/rsrc_windows_*.syso` 里，由 `cmd/miaopanel/winres/` 用 [go-winres](https://github.com/tc-hib/go-winres) 生成：`cd cmd/miaopanel && go-winres make --in winres/winres.json --arch amd64,arm64`。
 
 ## 服务器环境识别脚本

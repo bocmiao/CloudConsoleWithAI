@@ -42,6 +42,8 @@ func main() {
 		switch os.Args[1] {
 		case "serve":
 			err = serveMain(os.Args[2:])
+		case "mcp":
+			err = mcpMain(os.Args[2:])
 		case "reset-password":
 			err = resetPasswordMain(os.Args[2:])
 		case "version":
