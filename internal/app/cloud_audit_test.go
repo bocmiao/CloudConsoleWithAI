@@ -136,6 +136,7 @@ func TestAuditCrossCloudDetectsAllSevenHazards(t *testing.T) {
 	if done := waitPlan(t, a, httpsPlan.ID); done.Status != core.PlanDone {
 		t.Fatalf("enable 1Panel HTTPToHTTPS failed: %+v", done)
 	}
+	_ = a.Store.SaveProfile(sv.ID, "", "1panel") // runPlan re-discovers the local test machine
 
 	// Site 2: shop.example.com on 1Panel WITHOUT HTTPS (plain HTTP).
 	pf.AddSite("shop.example.com", "static", "")
@@ -170,8 +171,13 @@ func TestAuditCrossCloudDetectsAllSevenHazards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProposeWebsite strict.io: %v", err)
 	}
-	_, _ = a.ExecutePlan(strictHTTPSPlan.ID, []int{0})
-	_ = waitPlan(t, a, strictHTTPSPlan.ID)
+	if _, err := a.ExecutePlan(strictHTTPSPlan.ID, []int{0}); err != nil {
+		t.Fatal(err)
+	}
+	if done := waitPlan(t, a, strictHTTPSPlan.ID); done.Status != core.PlanDone {
+		t.Fatalf("enable strict.io HTTPS failed: %+v", done)
+	}
+	_ = a.Store.SaveProfile(sv.ID, "", "1panel") // keep 1panel adapter after runPlan re-discovery
 
 	// Zone 3 (plain.io): SSL "off" with proxied www.plain.io -> CF_SSL_OFF!
 	zOff := cf.AddZone("plain.io", "active", "off")
