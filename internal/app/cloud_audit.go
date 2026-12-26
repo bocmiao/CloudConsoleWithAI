@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bocmiao/CloudConsoleWithAI/internal/actions"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/aliyun"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/btpanel"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/cloudflare"
+	"github.com/bocmiao/CloudConsoleWithAI/internal/core"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/onepanel"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/profile"
 	"github.com/bocmiao/CloudConsoleWithAI/internal/sshx"
@@ -1445,4 +1447,103 @@ func buildRealIPRemediations(serverID int64, eoZones []string, hasEO bool) []Aud
 		}
 	}
 	return rems
+}
+
+// AuditPlanRequest asks Miao Panel to turn a Cross-Cloud Audit finding's
+// remediations into a human-reviewed, reversible Checklist Plan.
+type AuditPlanRequest struct {
+	Code         string             `json:"code"`
+	Domain       string             `json:"domain"`
+	Title        string             `json:"title"`
+	Detail       string             `json:"detail"`
+	ServerID     int64              `json:"serverId,omitempty"`
+	Remediations []AuditRemediation `json:"remediations"`
+}
+
+// ProposeCrossCloudAudit validates each remediation step against the registered
+// capability policy and stores a Checklist Plan ready for confirmation.
+func (a *App) ProposeCrossCloudAudit(ctx context.Context, req AuditPlanRequest) (PlanView, error) {
+	if len(req.Remediations) == 0 {
+		return PlanView{}, userErr("这项诊断没有可自动执行的修复步骤")
+	}
+	if len(req.Remediations) > 10 {
+		return PlanView{}, userErr("单次修复清单最多包含 10 个步骤")
+	}
+
+	var serverID int64
+	steps := make([]core.Step, 0, len(req.Remediations))
+	for _, rem := range req.Remediations {
+		capName := strings.TrimSpace(rem.Capability)
+		if capName == "" {
+			return PlanView{}, userErr("修复步骤缺少操作类型")
+		}
+		if capName == freeCapability {
+			return PlanView{}, userErr("跨云体检一键修复不允许直接提交自由命令")
+		}
+		if rem.ServerID > 0 {
+			if serverID != 0 && serverID != rem.ServerID {
+				return PlanView{}, userErr("修复步骤跨越了多台不同的源站服务器，请按服务器分开执行")
+			}
+			serverID = rem.ServerID
+		}
+		params := map[string]any{}
+		for k, v := range rem.Params {
+			params[k] = v
+		}
+		summary := strings.TrimSpace(rem.Summary)
+		if summary == "" {
+			summary = capName
+		}
+		steps = append(steps, core.Step{
+			Capability: capName,
+			Summary:    summary,
+			Params:     params,
+		})
+	}
+	if serverID == 0 && req.ServerID > 0 {
+		serverID = req.ServerID
+	}
+
+	adapter := noServer
+	if serverID > 0 {
+		sv, err := a.Store.GetServer(serverID)
+		if err != nil {
+			return PlanView{}, userErr("找不到源站服务器（编号 %d）", serverID)
+		}
+		adapter = sv.Adapter
+	}
+
+	a.fillRealIP(steps)
+	for _, st := range steps {
+		r, err := actions.Resolve(st.Capability, st.Params, adapter)
+		if err != nil {
+			return PlanView{}, userErr("步骤 %s 无法在当前环境执行：%v", st.Capability, err)
+		}
+		if adapter == noServer && r.Impl.NeedsServer() {
+			return PlanView{}, userErr("步骤 %s 需要关联源站服务器后才能生成清单", st.Capability)
+		}
+	}
+
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		if d := strings.TrimSpace(req.Domain); d != "" {
+			title = "跨云体检修复：" + d
+		} else {
+			title = "跨云安全隐患修复"
+		}
+	} else if !strings.HasPrefix(title, "修复") && !strings.HasPrefix(title, "跨云") {
+		title = "修复：" + title
+	}
+	reason := strings.TrimSpace(req.Detail)
+	if reason == "" {
+		reason = "由跨云与源站联合体检生成。请逐项核对后勾选执行，执行后支持一键撤销。"
+	} else {
+		reason += "\n确认勾选后才会执行；可回滚步骤支持一键撤销。"
+	}
+
+	p, _, err := a.proposePlan(ctx, "user", serverID, title, reason, steps)
+	if err != nil {
+		return PlanView{}, err
+	}
+	return a.Plan(p.ID)
 }

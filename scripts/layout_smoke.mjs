@@ -20,7 +20,8 @@ const overview = {
 const fixtures = {
   '/api/auth/state': { mode: 'desktop' }, '/api/info': {}, '/api/ai/presets': [],
   '/api/servers': [serverInfo], '/api/settings/ai': { hasKey: true }, '/api/usage': {},
-  '/api/conversations': [], '/api/settings/tencent': {}, '/api/settings/aliyun': {},
+  '/api/conversations': [], '/api/settings/tencent': {}, '/api/settings/aliyun': {}, '/api/settings/cloudflare': {},
+  '/api/cloudflare/zones': [], '/api/cloud/audit': { checkedAt: '2026-11-04T12:00:00Z', providers: {}, zonesChecked: 0, serversChecked: 1, summary: { total: 0, crit: 0, warn: 0, info: 0 }, findings: [] },
   '/api/settings/free-command': {}, '/api/notices/unread': { unread: 1 }, '/api/overview': overview,
   '/api/servers/layout-server/cloud': {}, '/api/servers/layout-server/profile': { server: serverInfo, profile: null },
   '/api/plans': [], '/api/exec': [], '/api/audit': [], '/api/terminals': [],
@@ -88,7 +89,7 @@ try {
       await page.locator('.nav-scrim').click({ position: { x: width - 5, y: 200 } });
       assert.equal(await page.locator('.sidebar.open').count(), 0);
     }
-    for (const tab of ['servers', 'sites', 'stats', 'monitor', 'inbox', 'certs', 'cloud', 'cdn', 'dns', 'storage', 'terminal', 'files', 'logs', 'settings', 'chat']) {
+    for (const tab of ['servers', 'sites', 'stats', 'monitor', 'inbox', 'certs', 'audit', 'cloud', 'cdn', 'dns', 'storage', 'terminal', 'files', 'logs', 'settings', 'chat']) {
       await page.evaluate(tab => app._container._vnode.component.proxy.go(tab), tab);
       await page.waitForTimeout(80);
       const geometry = await inspect(page);

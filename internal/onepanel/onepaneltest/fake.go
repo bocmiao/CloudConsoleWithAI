@@ -232,6 +232,33 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			apps = append(apps, map[string]any{"id": 3, "name": "mysql", "appKey": "mysql", "status": "Running", "version": "8.4.3", "container": "1Panel-mysql-abcd"})
 		}
 		reply(map[string]any{"total": len(apps), "items": apps})
+	case p == "/groups/search":
+		reply([]map[string]any{{"id": 3, "name": "默认", "type": str(body["type"]), "isDefault": true}})
+	case p == "/websites" && r.Method == http.MethodPost:
+		domains, _ := body["domains"].([]any)
+		if len(domains) == 0 {
+			bad("missing domains")
+			return
+		}
+		d0, _ := domains[0].(map[string]any)
+		dom := str(d0["domain"])
+		typ := str(body["type"])
+		backend := str(body["proxy"])
+		s := &Site{ID: f.id(), Domain: dom, Alias: str(body["alias"]), Type: typ, Running: true, Proxy: backend,
+			Proxies: map[string]*Proxy{}, RwName: "default", Created: time.Now(), protocol: "HTTP"}
+		if s.Alias == "" {
+			s.Alias = dom
+		}
+		s.Domains = []Domain{{ID: f.id(), Domain: dom, Port: num(d0["port"])}}
+		if s.Domains[0].Port == 0 {
+			s.Domains[0].Port = 80
+		}
+		s.Conf = fmt.Sprintf("server {\n    listen 80;\n    server_name %s;\n    include /www/sites/%s/proxy/*.conf;\n    access_log /www/sites/%s/log/access.log main;\n}\n", dom, dom, dom)
+		if typ == "proxy" && backend != "" {
+			s.Proxies["root"] = &Proxy{Content: proxyText("^~", "/", backend, "$host"), Enabled: true}
+		}
+		f.Sites = append(f.Sites, s)
+		reply(nil)
 	case p == "/websites/list":
 		var out []map[string]any
 		for _, s := range f.Sites {

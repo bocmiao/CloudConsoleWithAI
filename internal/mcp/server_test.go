@@ -100,8 +100,8 @@ func TestHandshakeToolsListAndNotifications(t *testing.T) {
 
 	listRes, _ := resps[2]["result"].(map[string]any)
 	tools, _ := listRes["tools"].([]any)
-	if len(tools) != 10 {
-		t.Fatalf("expected 10 read-only tools, got %d", len(tools))
+	if len(tools) != 11 {
+		t.Fatalf("expected 11 read-only tools, got %d", len(tools))
 	}
 	wantNames := map[string]bool{
 		"list_servers":              true,
@@ -114,6 +114,7 @@ func TestHandshakeToolsListAndNotifications(t *testing.T) {
 		"inspect_cloudflare_dns":    true,
 		"list_cloudflare_waf_rules": true,
 		"audit_cross_cloud_posture": true,
+		"preview_site_migration":    true,
 	}
 	for _, raw := range tools {
 		tool, _ := raw.(map[string]any)
@@ -405,5 +406,63 @@ func TestProtocolErrorsAndContentLengthFraming(t *testing.T) {
 	var pingResp map[string]any
 	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &pingResp); err != nil || pingResp["id"] != float64(99) {
 		t.Fatalf("unexpected Content-Length ping response: %s (%v)", out.String(), err)
+	}
+}
+
+func TestPreviewSiteMigrationMCPToolIsStrictlyReadOnly(t *testing.T) {
+	srv, a := newTestServer(t)
+	cf := cftest.Start(t)
+	a.CloudflareEndpoint = cf.URL
+	if _, err := a.SaveCloudflare(cftest.Token); err != nil {
+		t.Fatalf("SaveCloudflare: %v", err)
+	}
+
+	srcSv, err := a.AddServer(app.AddServerRequest{
+		Name: "宝塔源站", Host: "203.0.113.10", Port: 22, Username: "root", AuthKind: "password", Password: "pw",
+	})
+	if err != nil {
+		t.Fatalf("AddServer src: %v", err)
+	}
+	if err := a.Store.SaveProfile(srcSv.ID, "== system ==\nos: Debian 12\n== db ==\npid=1201 rss_mb=420 mysqld\n== web ==\nserver_name blog.example.com;\n", "bt"); err != nil {
+		t.Fatalf("SaveProfile src: %v", err)
+	}
+	dstSv, err := a.AddServer(app.AddServerRequest{
+		Name: "目标 1Panel", Host: "198.51.100.88", Port: 22, Username: "root", AuthKind: "password", Password: "pw",
+	})
+	if err != nil {
+		t.Fatalf("AddServer dst: %v", err)
+	}
+	if err := a.Store.SaveProfile(dstSv.ID, "== system ==\nos: Ubuntu 24.04\n-- disk\n/dev/vda1 ext4 80G 20G 60G 25% /\n", "1panel"); err != nil {
+		t.Fatalf("SaveProfile dst: %v", err)
+	}
+
+	resps := runRPC(t, srv,
+		fmt.Sprintf(`{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"preview_site_migration","arguments":{"source_server_id":%d,"target_server_id":%d,"domain":"blog.example.com","target_type":"proxy","target_proxy":"http://127.0.0.1:8090"}}}`, srcSv.ID, dstSv.ID),
+		`{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"preview_site_migration","arguments":{"source_server_id":0,"target_server_id":1,"domain":"blog.example.com"}}}`,
+	)
+	if len(resps) != 2 {
+		t.Fatalf("expected 2 responses, got %d", len(resps))
+	}
+
+	data := extractToolJSON(t, resps[0])
+	if data["domain"] != "blog.example.com" {
+		t.Fatalf("unexpected domain: %+v", data)
+	}
+	cutover, _ := data["cutover"].(map[string]any)
+	if cutover["provider"] != "cloudflare" || cutover["targetOrigin"] != "198.51.100.88" {
+		t.Fatalf("expected cloudflare cutover to 198.51.100.88, got %+v", cutover)
+	}
+	steps, _ := data["proposedSteps"].([]any)
+	if len(steps) < 2 {
+		t.Fatalf("expected staged migration steps (site.create + cf.dns.record.set), got %+v", steps)
+	}
+	// Strictly read-only: zero plans stored in database!
+	plans, err := a.Plans(20)
+	if err != nil || len(plans) != 0 {
+		t.Fatalf("MCP preview_site_migration must not store plans, got %d (%v)", len(plans), err)
+	}
+
+	if errObj, _ := resps[1]["error"].(map[string]any); errObj == nil || errObj["code"] != float64(errInvalidParams) {
+		t.Fatalf("expected invalid params when source_server_id=0, got %+v", resps[1])
 	}
 }

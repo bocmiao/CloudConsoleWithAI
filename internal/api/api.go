@@ -143,7 +143,10 @@ func (s *Server) routes() {
 	api("DELETE /api/settings/cloudflare", s.deleteCloudflare)
 	api("POST /api/settings/cloudflare/test", s.testCloudflare)
 	api("GET /api/cloudflare/zones", s.cloudflareZones)
+	api("POST /api/cloudflare/plan", s.cloudflarePlan)
 	api("GET /api/cloud/audit", s.cloudAudit)
+	api("POST /api/cloud/audit/plan", s.cloudAuditPlan)
+	api("POST /api/sites/migrate-plan", s.siteMigratePlan)
 	api("GET /api/cloud/account", s.cloudAccount)
 	api("GET /api/cdn", s.cdnDomains)
 	api("GET /api/cloud/alarms", s.cloudAlarms)
@@ -965,8 +968,32 @@ func (s *Server) cloudflareZones(_ http.ResponseWriter, r *http.Request) (any, e
 	return s.app.CloudflareZones(r.Context(), r.URL.Query().Get("domain"))
 }
 
+func (s *Server) cloudflarePlan(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req app.CloudflarePlanRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return s.app.ProposeCloudflare(r.Context(), req)
+}
+
 func (s *Server) cloudAudit(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return s.app.AuditCrossCloud(r.Context(), r.URL.Query().Get("domain"))
+}
+
+func (s *Server) cloudAuditPlan(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req app.AuditPlanRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return s.app.ProposeCrossCloudAudit(r.Context(), req)
+}
+
+func (s *Server) siteMigratePlan(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req app.SiteMigrationRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return s.app.ProposeSiteMigration(r.Context(), req)
 }
 
 func (s *Server) aliyunDetail(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -1648,7 +1675,7 @@ func pageAnswer(w http.ResponseWriter, v any, m app.PageMeta, err error) (any, e
 // readOnlyPosts are requests that change nothing the pages show: asking,
 // testing, planning (a checklist changes things only when it runs, and
 // then says so itself), terminals, notices and settings of this kind.
-var readOnlyPosts = []string{"/plan", "/test", "/chat", "/terminal", "/notices", "/update/", "/diagnostics",
+var readOnlyPosts = []string{"/plan", "/migrate-plan", "/test", "/chat", "/terminal", "/notices", "/update/", "/diagnostics",
 	"/link", "/judge", "/monitor/", "/conversations", "/discover", "/fetch", "/settings/ai", "/settings/free-command", "/preload"}
 
 // marksChange makes a successful change through the API tell the pages to

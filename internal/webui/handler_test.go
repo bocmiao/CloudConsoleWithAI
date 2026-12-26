@@ -48,7 +48,22 @@ func TestHandler(t *testing.T) {
 	if w := get("/", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "<html") || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("index = %d %q", w.Code, w.Header().Get("Content-Type"))
 	}
-	for _, p := range []string{"/nope.js", "/xterm", "/../embed.go"} {
+	for _, mod := range []string{
+		"/modules/api-client.js",
+		"/modules/cloudflare.js",
+		"/modules/cloud-audit.js",
+		"/modules/migration.js",
+		"/modules/terminal.js",
+		"/modules/analytics-eo.js",
+		"/modules/files-storage.js",
+		"/modules/auth-account.js",
+	} {
+		mw := get(mod, map[string]string{"Accept-Encoding": "gzip"})
+		if mw.Code != 200 || !strings.HasPrefix(mw.Header().Get("Content-Type"), "text/javascript") || mw.Header().Get("ETag") == "" {
+			t.Fatalf("module %s = %d %v", mod, mw.Code, mw.Header())
+		}
+	}
+	for _, p := range []string{"/nope.js", "/xterm", "/modules", "/../embed.go"} {
 		if w := get(p, nil); w.Code != 404 {
 			t.Errorf("%s = %d", p, w.Code)
 		}

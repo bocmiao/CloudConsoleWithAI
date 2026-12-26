@@ -241,7 +241,7 @@ func (s *Server) handleMessage(ctx context.Context, payload []byte) (rpcResponse
 			ProtocolVersion: pv,
 			Capabilities:    map[string]any{"tools": map[string]any{}},
 			ServerInfo:      serverInfo{Name: "miaopanel", Version: s.version},
-			Instructions:    "Miao Panel 只读诊断 MCP 服务：仅提供服务器、网站、SSL 证书、监控告警、Baize 流量、Cloudflare 边缘状态与跨云安全巡检的只读查询，不执行任何写入或远程变更命令。",
+			Instructions:    "Miao Panel 只读诊断 MCP 服务：仅提供服务器、网站、SSL 证书、监控告警、Baize 流量、Cloudflare 边缘状态、跨云安全巡检与跨面板站点迁移预检的只读查询，不执行任何写入或远程变更命令。",
 		}
 		return okResp(id, res), true
 
@@ -391,6 +391,18 @@ func toolCatalog() []toolDef {
 				"only_problems": schemaProp("boolean", "为 true 时仅返回 warn 和 crit 级别问题"),
 			}),
 			Annotations: readOnlyNote("跨云 SSL/DNS/WAF 联合巡检"),
+		},
+		{
+			Name:        "preview_site_migration",
+			Description: "跨面板/跨服务器站点无痛迁移只读预检（如宝塔 → 1Panel 或 1Panel → 1Panel）：检查源站配置（域名、PHP/反代类型、伪静态、HTTPS 证书、数据库依赖）、目标 1Panel 环境（OpenResty、已有站点与证书、磁盘空间）及 DNS/CDN 切流路径（EdgeOne、Cloudflare、DNSPod、阿里云解析），输出风险检查、冒烟验证命令与分阶段切流回滚方案预览（只读，不创建或执行任何修改）。",
+			InputSchema: schemaObj(map[string]any{
+				"source_server_id": schemaProp("integer", "源服务器 ID（宝塔、1Panel 或 Linux 服务器）"),
+				"target_server_id": schemaProp("integer", "目标 1Panel 服务器 ID"),
+				"domain":           schemaProp("string", "要迁移的站点域名，例如 blog.example.com"),
+				"target_type":      schemaProp("string", "可选目标站点类型：auto（默认自动匹配）、proxy（反向代理）或 static（静态网站）"),
+				"target_proxy":     schemaProp("string", "可选目标反向代理后端地址，例如 http://127.0.0.1:8090"),
+			}, "source_server_id", "target_server_id", "domain"),
+			Annotations: readOnlyNote("跨机站点迁移只读预检"),
 		},
 	}
 }
@@ -560,6 +572,35 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 			return callToolResult{}, err
 		}
 		res, err := s.auditCrossCloudPosture(ctx, args.Domain, args.OnlyProblems)
+		if err != nil {
+			return toolErrResult(err.Error()), nil
+		}
+		return jsonTextResult(res), nil
+
+	case "preview_site_migration":
+		var args struct {
+			SourceServerID int64  `json:"source_server_id"`
+			TargetServerID int64  `json:"target_server_id"`
+			Domain         string `json:"domain"`
+			TargetType     string `json:"target_type"`
+			TargetProxy    string `json:"target_proxy"`
+		}
+		if err := decodeArgs(rawArgs, &args); err != nil {
+			return callToolResult{}, err
+		}
+		if args.SourceServerID <= 0 || args.TargetServerID <= 0 || strings.TrimSpace(args.Domain) == "" {
+			return callToolResult{}, &rpcError{Code: errInvalidParams, Message: "Missing required arguments: source_server_id, target_server_id, domain"}
+		}
+		tctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		defer cancel()
+		res, err := s.app.PreviewSiteMigration(tctx, app.SiteMigrationRequest{
+			SourceServerID: args.SourceServerID,
+			TargetServerID: args.TargetServerID,
+			Domain:         args.Domain,
+			TargetType:     args.TargetType,
+			TargetProxy:    args.TargetProxy,
+			DryRun:         true,
+		})
 		if err != nil {
 			return toolErrResult(err.Error()), nil
 		}

@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <script src="boot.js"></script><link rel="stylesheet" href="style.css">
 <script src="vue.global.prod.js"></script>
-<script src="app.js" defer></script>
+<script type="module" src="app.js"></script>
 </head>
 <body>
 <div id="app" class="app" v-cloak>
@@ -61,6 +61,8 @@
 
     <div class="side-section">
       <div class="side-label">云服务</div>
+      <div class="side-item" :class="{active: tab === 'audit'}" @click="go('audit')"><ui-icon name="shield-check"></ui-icon><span class="grow">跨云体检</span>
+        <span class="side-count" :class="{crit: auditSummary.crit > 0}" v-if="auditSummary.crit + auditSummary.warn > 0">{{ auditSummary.crit + auditSummary.warn }}</span></div>
       <div class="side-item" :class="{active: tab === 'cloud'}" @click="go('cloud')"><ui-icon name="cloud"></ui-icon><span class="grow">云服务器</span></div>
       <div class="side-item" :class="{active: tab === 'cdn'}" @click="go('cdn')"><ui-icon name="layers"></ui-icon><span class="grow">CDN</span></div>
       <div class="side-item" :class="{active: tab === 'dns'}" @click="go('dns')"><ui-icon name="globe"></ui-icon><span class="grow">解析</span></div>
@@ -428,6 +430,17 @@
       </div>
     </div>
 
+    <!-- Cross-Cloud Posture Audit & Cloudflare Zones -->
+    <div class="tab-pane" v-if="seen.audit" v-show="tab === 'audit'">
+      <header class="toolbar"><h1>跨云体检</h1></header>
+      <div class="page wide">
+        <cloud-audit-page :active="tab === 'audit'" :cloudflare="cf.configured" :tencent="tc.configured" :aliyun="ali.configured"
+          :servers="servers" :initial-view="auditView"
+          @settings="go('settings')" @dns="openCloudflareDNS" @server="select" @ask="askAI"
+          @summary="s => Object.assign(auditSummary, s)"></cloud-audit-page>
+      </div>
+    </div>
+
     <!-- Cloud servers: Tencent Cloud and 阿里云 -->
     <div class="tab-pane" v-if="seen.cloud" v-show="tab === 'cloud'">
       <header class="toolbar"><h1>云服务器</h1></header>
@@ -437,11 +450,11 @@
       </div>
     </div>
 
-    <!-- CDN: Tencent Cloud and 阿里云 -->
+    <!-- CDN: Tencent Cloud, 阿里云 and Cloudflare shortcut -->
     <div class="tab-pane" v-if="seen.cdn" v-show="tab === 'cdn'">
       <header class="toolbar"><h1>CDN</h1></header>
       <div class="page wide">
-        <cdn-page :configured="tc.configured" :aliyun="ali.configured" :active="tab === 'cdn'" @settings="go('settings')" @ask="askAI"></cdn-page>
+        <cdn-page :configured="tc.configured" :aliyun="ali.configured" :cloudflare="cf.configured" :active="tab === 'cdn'" @settings="go('settings')" @audit="openAudit('zones')" @ask="askAI"></cdn-page>
       </div>
     </div>
 
@@ -449,7 +462,7 @@
     <div class="tab-pane" v-if="seen.dns" v-show="tab === 'dns'">
       <header class="toolbar"><h1>解析</h1></header>
       <div class="page wide">
-        <dns-page :configured="tc.configured" :aliyun="ali.configured" :active="tab === 'dns'" :servers="servers" @settings="go('settings')"></dns-page>
+        <dns-page :configured="tc.configured" :aliyun="ali.configured" :cloudflare="cf.configured" :active="tab === 'dns'" :servers="servers" @settings="go('settings')" @audit="openAudit('zones')"></dns-page>
       </div>
     </div>
 
@@ -564,6 +577,25 @@
             <li>创建后给这个用户「添加权限」，搜索并勾选：<code>AliyunECSFullAccess</code>（云服务器 ECS 和它的安全组、快照）、<code>AliyunSWASFullAccess</code>（轻量应用服务器）、<code>AliyunCloudMonitorReadOnlyAccess</code>（ECS 的监控数据）、<code>AliyunDNSFullAccess</code>（云解析）、<code>AliyunCDNFullAccess</code>（CDN）、<code>AliyunBSSReadOnlyAccess</code>（查看账户余额）、<code>AliyunDomainReadOnlyAccess</code>（查看注册域名的到期时间）。用不到的产品可以不勾；只想让 AI 查看的话，改选名字里带 ReadOnly 的同名策略；</li>
             <li>复制 AccessKey ID 和 AccessKey Secret 粘贴到上面。Secret 只显示一次；</li>
             <li>不要用主账号的 AccessKey。RAM 用户只有你勾选的权限，随时可以在访问控制里禁用或删除。</li>
+          </ol>
+        </details>
+
+        <div class="group-title group-title-row">Cloudflare<span class="sdot" :class="cf.configured ? 'good' : 'off'" style="margin-left: 4px"></span><span class="small tertiary" style="font-weight:400">{{ cf.configured ? '已配置 Token' : '未配置' }}</span></div>
+        <div class="group" id="settings-cloudflare-card">
+          <div class="row form"><span class="k">API Token</span><span class="v"><input type="password" v-model="cf.token" :placeholder="cf.configured ? '已保存：' + cf.hint + '（留空表示不修改）' : '在 Cloudflare My Profile → API Tokens 创建'" autocomplete="off" aria-label="Cloudflare API Token"></span></div>
+          <div class="row"><span class="grow small secondary">{{ cf.info || (cf.configured ? '已保存 API Token（' + cf.hint + '），点击「测试」验证并查看可管理站点数' : '还没有配置。配好后可管理 Cloudflare 站点 SSL/TLS 模式、橙云/灰云 DNS 解析、边缘缓存，并开启跨云与源站联合安全体检') }}</span>
+            <button v-if="cf.configured" class="plain" @click="openAudit('zones')" :disabled="busy">站点与体检</button>
+            <button v-if="cf.configured" class="plain destructive" @click="clearCloudflare" :disabled="busy">清除</button>
+            <button @click="testCloudflare" :disabled="busy || !cf.configured">测试</button>
+            <button class="primary" @click="saveCloudflare" :disabled="busy || !cf.token.trim()">保存</button></div>
+        </div>
+        <details class="guide">
+          <summary><ui-icon name="chevron"></ui-icon>怎么创建最小权限（Least-Privilege）Cloudflare API Token？</summary>
+          <ol>
+            <li>打开 Cloudflare 控制台的 <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">My Profile → API Tokens</a>（或 Account → Manage Account → Account API Tokens），点击 <b>Create Token → Create Custom Token</b>（<b>不要</b>使用下方的 Global API Key）；</li>
+            <li>Permissions（权限）按最小需要添加：<code>Zone → Zone → Read</code>（读取站点列表）、<code>Zone → Zone Settings → Edit</code> 与 <code>Zone → SSL and Certificates → Edit</code>（检查和修复 Flexible/Strict SSL 模式）、<code>Zone → DNS → Edit</code>（解析与橙云/灰云代理切换）、<code>Zone → Cache Purge → Purge</code>（刷新边缘缓存）、<code>Zone → Firewall Services → Edit</code>（IP 封禁与挑战规则）；只想只读体检可全部选 <code>Read</code>；</li>
+            <li>Zone Resources（作用范围）可以选择 <code>Include → All zones</code>，也可以只勾选需要给 Miao Panel 管理的几个域名；</li>
+            <li>创建后复制生成的 API Token（只显示一次）粘贴到上方保存，随时可在 Cloudflare 控制台一键吊销。</li>
           </ol>
         </details>
 

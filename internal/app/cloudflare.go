@@ -1036,3 +1036,127 @@ func (a *App) toolAuditCrossCloud(ctx context.Context, raw json.RawMessage) (str
 	}
 	return b.String(), nil
 }
+
+// CloudflarePlanRequest asks to propose a checklist for a Cloudflare zone action
+// (SSL/TLS mode switch, Always Use HTTPS toggle, or edge cache purge).
+type CloudflarePlanRequest struct {
+	Op       string   `json:"op"` // ssl_mode, always_https, cache_purge
+	Domain   string   `json:"domain"`
+	Mode     string   `json:"mode,omitempty"`     // off, flexible, full, strict
+	Enabled  *bool    `json:"enabled,omitempty"`  // always_https
+	PurgeAll bool     `json:"purgeAll,omitempty"` // cache_purge
+	Targets  []string `json:"targets,omitempty"`  // cache_purge URLs or relative paths
+}
+
+var cfSSLModeNames = map[string]string{
+	"strict":   "Full (Strict) 严格加密",
+	"full":     "Full 完全加密",
+	"flexible": "Flexible 灵活（明文 HTTP 回源）",
+	"off":      "Off 关闭加密",
+}
+
+// ProposeCloudflare builds a human-reviewed checklist plan for a Cloudflare zone action.
+func (a *App) ProposeCloudflare(ctx context.Context, req CloudflarePlanRequest) (PlanView, error) {
+	c, err := needCloudflare(a)
+	if err != nil {
+		return PlanView{}, err
+	}
+	domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.Domain)), ".")
+	if domain == "" {
+		return PlanView{}, userErr("请选择 Cloudflare 站点域名")
+	}
+	z, ok, err := c.ZoneByDomain(ctx, domain)
+	if err != nil {
+		return PlanView{}, err
+	}
+	if !ok {
+		return PlanView{}, userErr("Cloudflare 账号里没有找到 %s 所在的站点", domain)
+	}
+
+	var title, reason string
+	var step core.Step
+
+	switch req.Op {
+	case "ssl_mode":
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		modeLabel, valid := cfSSLModeNames[mode]
+		if !valid {
+			return PlanView{}, userErr("未知的 Cloudflare SSL/TLS 模式：%s（可选 strict、full、flexible、off）", req.Mode)
+		}
+		title = fmt.Sprintf("切换 Cloudflare SSL 模式：%s → %s", z.Name, modeLabel)
+		switch mode {
+		case "strict":
+			reason = fmt.Sprintf("把站点 %s 的 SSL/TLS 模式切换为 Full (Strict) 严格加密：Cloudflare 与源站之间全程 TLS 加密，并严格校验源站证书的有效期与域名。执行前请确认源站已配置有效证书，否则会触发 Error 525/526。可以一键撤销。", z.Name)
+		case "full":
+			reason = fmt.Sprintf("把站点 %s 的 SSL/TLS 模式切换为 Full 完全加密：Cloudflare 通过 HTTPS:443 回源，但不强制校验证书颁发机构（兼容自签证书）。可以一键撤销。", z.Name)
+		case "flexible":
+			reason = fmt.Sprintf("把站点 %s 的 SSL/TLS 模式切换为 Flexible：访客到 Cloudflare 走 HTTPS，但回源走明文 HTTP:80。注意：如果源站开启了强制跳转 HTTPS，会立即触发无限重定向循环！可以一键撤销。", z.Name)
+		case "off":
+			reason = fmt.Sprintf("关闭站点 %s 的 Cloudflare SSL/TLS 加密，所有 HTTPS 访问将不可用。高风险操作，可以一键撤销。", z.Name)
+		}
+		step = core.Step{
+			Capability: "cf.ssl.mode.set",
+			Summary:    fmt.Sprintf("将 Cloudflare 站点 %s 的 SSL/TLS 模式设为 %s", z.Name, modeLabel),
+			Params:     map[string]any{"domain": z.Name, "mode": mode},
+		}
+
+	case "always_https":
+		wantOn := req.Enabled == nil || *req.Enabled
+		val := map[bool]string{true: "on", false: "off"}[wantOn]
+		verb := map[bool]string{true: "开启", false: "关闭"}[wantOn]
+		title = fmt.Sprintf("%s始终使用 HTTPS：%s", verb, z.Name)
+		reason = fmt.Sprintf("在 Cloudflare 边缘为站点 %s %s「始终使用 HTTPS」（http:// 自动 301 跳转 https://）。可以一键撤销。", z.Name, verb)
+		step = core.Step{
+			Capability: "cf.https.always.set",
+			Summary:    fmt.Sprintf("%s Cloudflare 站点 %s 的「始终使用 HTTPS」", verb, z.Name),
+			Params:     map[string]any{"domain": z.Name, "enabled": val},
+		}
+
+	case "cache_purge":
+		if req.PurgeAll {
+			title = "清理全站缓存：" + z.Name
+			reason = fmt.Sprintf("清理 Cloudflare 站点 %s 下所有静态资源缓存，节点下次收到访问时会重新回源拉取最新内容。短时间内源站回源请求会上升，不中断访问。", z.Name)
+			step = core.Step{
+				Capability: "cf.cache.purge",
+				Summary:    fmt.Sprintf("清理 Cloudflare 站点 %s 的全部边缘缓存", z.Name),
+				Params:     map[string]any{"domain": z.Name, "type": "all"},
+			}
+			break
+		}
+		var urls []string
+		for _, raw := range req.Targets {
+			u := strings.TrimSpace(raw)
+			if u == "" {
+				continue
+			}
+			if strings.HasPrefix(u, "/") {
+				u = "https://" + domain + u
+			} else if !strings.HasPrefix(strings.ToLower(u), "http://") && !strings.HasPrefix(strings.ToLower(u), "https://") {
+				u = "https://" + u
+			}
+			urls = append(urls, u)
+		}
+		if len(urls) == 0 {
+			return PlanView{}, userErr("请填写至少一个要刷新的网址或路径（例如 /style.css），或者选择清理全站缓存")
+		}
+		title = fmt.Sprintf("刷新 Cloudflare 缓存：%s（%d 条）", z.Name, len(urls))
+		reason = fmt.Sprintf("刷新 Cloudflare 站点 %s 下指定的 %d 个网址缓存，全球节点几十秒内生效，不中断访问。", z.Name, len(urls))
+		step = core.Step{
+			Capability: "cf.cache.purge",
+			Summary:    fmt.Sprintf("刷新 %s 的 %d 个网址缓存", z.Name, len(urls)),
+			Params:     map[string]any{"domain": z.Name, "type": "url", "targets": strings.Join(urls, "\n")},
+		}
+
+	default:
+		return PlanView{}, userErr("不支持的 Cloudflare 操作：%s", req.Op)
+	}
+
+	if _, err := actions.Resolve(step.Capability, step.Params, noServer); err != nil {
+		return PlanView{}, userErr("%v", err)
+	}
+	p, _, err := a.proposePlan(ctx, "user", 0, title, reason, []core.Step{step})
+	if err != nil {
+		return PlanView{}, err
+	}
+	return a.Plan(p.ID)
+}
