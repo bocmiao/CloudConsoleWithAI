@@ -1,12 +1,12 @@
 module github.com/bocmiao/CloudConsoleWithAI
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/anthropics/anthropic-sdk-go v1.75.0
 	github.com/go-sql-driver/mysql v1.10.1
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
-	github.com/pkg/sftp v1.13.11
+	github.com/pkg/sftp v1.13.13
 	github.com/ulikunitz/xz v0.5.17
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/crypto v0.57.0
