@@ -1,6 +1,6 @@
 /* Web SSH terminal tabs powered by vendored xterm.js. */
 import { api, notify } from './api-client.js';
-const { ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
+const { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick, inject, provide } = Vue;
 
 let xtermLoading = null;
 function loadXterm() {

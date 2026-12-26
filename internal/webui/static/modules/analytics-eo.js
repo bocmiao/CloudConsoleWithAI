@@ -1,6 +1,6 @@
 /* Visit logs analytics, Baize tracker analytics, and Tencent EdgeOne real-time stats, protection & cache purge. */
 import { api, pageGet, notify, pref, setPref, fmtCount, fmtBytes, fmtBits, clockText, whenText } from './api-client.js';
-const { ref, reactive, computed, watch, onMounted, onUnmounted } = Vue;
+const { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick, inject, provide } = Vue;
 
 const VISIT_RANGES = [{ d: 1, text: '今天' }, { d: 7, text: '7 天' }, { d: 30, text: '30 天' }];
 const VISIT_SECTIONS = [{ id: 'overview', text: '概览' }, { id: 'visitors', text: '访客' }, { id: 'content', text: '内容' }, { id: 'security', text: '安全' }];

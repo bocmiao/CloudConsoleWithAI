@@ -1140,8 +1140,6 @@ const ServerRing = {
   </svg>`,
 };
 
-const gbText = mb => mb >= 1024 ? (mb / 1024).toFixed(mb >= 10240 ? 0 : 1) + ' GB' : mb + ' MB';
-
 const ServerOverview = {
   props: { view: Object, cloud: Object, active: Boolean, busy: Boolean },
   emits: ['ask', 'tab', 'site', 'discover', 'log'],

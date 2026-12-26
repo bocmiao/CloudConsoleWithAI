@@ -1,6 +1,6 @@
 /* Tencent COS object storage browser & SFTP server file manager/editor. */
-import { api, pageGet, notify, fmtCount, fmtBytes, whenText } from './api-client.js';
-const { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
+import { api, pageGet, notify, pref, setPref, STEP_STATUS, fmtCount, fmtBytes, whenText } from './api-client.js';
+const { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick, inject, provide } = Vue;
 
 const COS_REGIONS = [
   ['ap-beijing', '北京'], ['ap-nanjing', '南京'], ['ap-shanghai', '上海'], ['ap-guangzhou', '广州'], ['ap-chengdu', '成都'], ['ap-chongqing', '重庆'],

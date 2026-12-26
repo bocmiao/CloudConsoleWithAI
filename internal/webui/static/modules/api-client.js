@@ -1,5 +1,5 @@
 /* Shared HTTP client, formatting helpers, icons, and core checklist/chart widgets. */
-const { ref, reactive, computed, watch, onMounted, onUnmounted, inject, toRaw } = Vue;
+const { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick, inject, provide, toRaw } = Vue;
 
 export const pageMeta = new WeakMap();
 export const metaOf = d => (d && typeof d === 'object' && pageMeta.get(toRaw(d))) || {};

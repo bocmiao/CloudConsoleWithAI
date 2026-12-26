@@ -1,5 +1,5 @@
 /* Web edition installation wizard, login/2FA screen, and account security settings. */
-import { api, notify } from './api-client.js';
+import { api, notify, pref, setPref } from './api-client.js';
 const { ref, reactive, computed, watch, onMounted, nextTick } = Vue;
 
 // ---- Web edition: logging in, and the account ----
